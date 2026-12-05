@@ -56,12 +56,19 @@ python3 -B -m drydock basin tick --db "$work/dock.sqlite" --request "$work/reque
 | `hull register` | `weight,buoyancy,eccentricity,clearance,blocks`，`buoyancy` 与各墩 `stiffness` 单位 kN/m。每墩 `id,top,offset,x,stiffness,rating`，`x` 是有符号纵向位置，`offset` 是船底相对参考面偏移。 |
 | `hull sample` | 独立标定使用 `A,B` 水位，联合场景由坞室提供。 |
 | `hull rate` | `rating_version` 整数和 `ratings`（从墩 ID 到额定 kN 的对象）。 |
+| `hull damage` | 离线应急报损：`block,rating_version,rating`。只受理联合登记、门就位、泵已停、无未完排灌作业的合格落墩场景，一次一只实承载墩，新额定必须低于现值。降额即时入账并保存超载帧，不搬水、不注销原落墩实绩。 |
+| `basin earm` | 应急卸载立项：`job_id,windows`，可选 `goal`（默认 `qualified`，另可 `float`）。`windows` 为 1–8 个连续一分钟供泵窗口，每窗列出该拍可选的既有泵 ID。立项即沿剩余窗口预演，找不到合格收尾办法则拒绝。 |
+| `basin etick` | 应急水拍：`job_id,step,pump`。每拍只选一台泵进水；申报泵必须属于当前窗口，且选后仍有合格收尾，否则拒绝且不消耗窗口。 |
+| `basin eresume` | 门故障恢复或人工保水后的显式续作：无载荷，重验剩余窗口仍可走到收尾帧，返回续作泵序列。 |
 
 ### 判定与恢复
 
 - 坞门由 `seated → float_locked → removed → float_locked → seated` 转移。门吃水由分侧质量除半面积得出。起浮和移门重验吃水、倾差、水头、净空；移开还要求有船场景的离墩净空合格。回座按旧压载重验起浮，再按新压载重验就位。故障进入 `unknown` 并提高代次，独立证据恢复 `seated`。
 - 作业由 `ready → running → completed` 推进，可进入 `paused`，保留已完成拍数与剩余拍数。泵状态单独记录。续作预演通过才返回 `ready`，下一拍才积分。泵按步初扬程线性插值、按 ID 分配库存或空容。连通按流量、至均衡点的体积、高仓库存、低仓空容四项取最小值。
 - 船体用两仓较低水位，按水面和有效墩顶 `top−offset` 为断点求浮力与反力之和等于船重。承载、相切和净空分别记录。偏心为有符号支反力矩的绝对值除总支反力（零反力时不适用）。`hull certify` 判断全落墩交接资格，`hull release` 判断零反力且达到最小净空。
+- 离线应急卸载只覆盖已联合登记船体、门已就位、泵已停止、无未完排灌作业的合格落墩场景，一次只处置一只实承载的损坏墩座。`hull damage` 经正常写入口报送损坏墩号、当前额定版本和降低后的额定值；低于当前反力也受理，同一次提交按原水位保存新的受力判定，`hull certify` 随即扣住交接。降额本身不搬水、不注销原落墩实绩；即使卸载作业始终没办成，损坏记录和新额定值仍可查。报损开放期间，普通排灌、普通改额和改连通不能绕开。
+- 应急作业通过 `basin earm` 报送最多八个连续一分钟供泵窗口，每窗列出当时可选的既有泵，每拍只能选其中一台进水。每拍仍按原有扬程曲线、空容与连通规则计算，再由两仓水位求反力。门封和其他墩座的额定限制始终有效，原有偏心限值照常检查；只对报损墩允许尚未卸掉的超载暂留，且每一拍损坏墩反力都不得比上一张实绩帧更高。两仓中较低水位尚未抬升时，单仓进水可以合法地留下一拍反力不变。窗口按成功水拍消耗，预演、拒绝和暂停均不消耗窗口。
+- 立项与每拍执行都从当前实绩沿剩余窗口搜索收尾办法（记忆化深度优先，默认优先抬升较低水位的仓室以均衡进水）。`basin etick` 核对申报泵确实可用于当前窗口，并检查选了它以后仍有合格收尾，才按原有实绩口径入水账、推进作业并保存船体帧；否则拒绝且不留实绩。`goal=qualified`（默认）在首个合格帧提前结束并交还泵组，回执 `finish.reason=EMERGENCY_GOAL_QUALIFIED` 说明结束原因与剩余窗口数；`goal=float` 要求沿途合格并补到可离墩状态，以 `EMERGENCY_GOAL_FLOAT` 结束。门故障进入保水暂停，门态未知时不能办下一拍，本代证据恢复后须经 `basin eresume` 显式续作，从下一窗继续。合格结束后损坏记录闭合，后续普通操作一律按降额后的额定判定。
 - 进程退出码 0 表示成功，2 表示拒绝，3 表示候选拍保水暂停，75 表示数据库忙可重试。相同命令 ID 和规范载荷返回历史回执。修复并续作时，使用新命令 ID 和当前版本重算尚未提交的拍。事故中断且事务未提交时可以沿用原命令 ID。
 
 | 理由码 | 含义 |
@@ -73,6 +80,8 @@ python3 -B -m drydock basin tick --db "$work/dock.sqlite" --request "$work/reque
 | `STEP_SEQUENCE`、`STEP_COMMITTED`、`NO_PROGRESS`、`JOB_NOT_RUNNABLE`、`LINK_JOB_STATE` | 拍序错误、拍已提交、非末拍无进展、作业不可执行、当前状态禁止改连通 |
 | `STOCK_LIMIT`、`WAREHOUSE_FULL`、`ZERO_CURVE`、`MANUAL_PAUSE` | 泵量受库存或空容约束、曲线流量为零、人工保水 |
 | `BLOCK_OVERLOAD`、`ECCENTRICITY`、`RATING_VERSION`、`HULL_NOT_CLEAR`、`NOT_LANDED`、`JOINT_WATER_ONLY` | 超额定、偏心超限、额定版本错误、离墩不足、未达全落墩、联合场景拒绝手工水位 |
+| `DAMAGE_OPEN`、`DAMAGE_CLOSED`、`DAMAGE_NOT_REDUCED`、`BLOCK_NOT_BEARING` | 报损未闭合时普通改额/排灌/改连通被挡、无开放报损、新额定未降低、报损墩未实承载 |
+| `WINDOW_COUNT`、`INVALID_WINDOW`、`NO_EMERGENCY_PLAN`、`PUMP_NOT_AVAILABLE`、`JOB_KIND`、`INVALID_GOAL`、`LOAD_NOT_DECREASING`、`EMERGENCY_JOB` | 窗口数须 1–8、窗口格式错误、剩余窗口无合格收尾、申报泵不在当前窗口、作业类型不符、收尾目标非法、损坏墩反力未逐拍不增、普通水拍误入应急作业 |
 | `INVALID_*`、`MISSING_*`、`DUPLICATE_*`、`NUMBER_RANGE` | 输入格式、缺失实体、身份重复或数值范围校验失败 |
 
 ### 演练预期

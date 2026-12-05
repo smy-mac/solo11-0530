@@ -6,11 +6,12 @@ from . import basin, gate, hull
 from .model import Reject, identifier, integer, pack, q, require
 
 COMPONENTS = ('gate', 'ballast', 'gate_evidence', 'inspection', 'chamber', 'outside', 'pump',
-              'link', 'active', 'job', 'ship', 'block', 'rating', 'rating_version', 'sample', 'frame')
+              'link', 'active', 'job', 'ship', 'block', 'rating', 'rating_version', 'sample',
+              'frame', 'damage')
 WRITES = {f'{module.__name__.split(".")[-1]} {name}': getattr(module, name)
           for module, names in ((gate, 'configure ballast move fault restore'),
-                                (basin, 'configure arm link tick pause resume'),
-                                (hull, 'register sample rate')) for name in names.split()}
+                                (basin, 'configure arm link tick pause resume earm etick eresume'),
+                                (hull, 'register sample rate damage')) for name in names.split()}
 READS = {'gate assess': gate.assess, 'basin status': basin.status, 'hull solve': hull.solve,
          'hull certify': hull.certify, 'hull release': hull.release}
 PHYSICAL = set(('mass area sill depth clearance tilt open_head seal_head margin capacity volume '

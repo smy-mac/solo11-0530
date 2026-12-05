@@ -1,4 +1,9 @@
+from . import gate
 from .model import fields, identifier, integer, q, require
+
+
+def open_damage(db):
+    return db.get('damage') if db.has('damage') and db.get('damage')['status'] == 'open' else None
 
 
 def register(db, p):
@@ -92,6 +97,7 @@ def sample(db, p):
 
 def rate(db, p):
     db.get('ship')
+    require(open_damage(db) is None, 'DAMAGE_OPEN')
     db.stopped()
     version = db.get('rating_version')['version']
     require(integer(p['rating_version']) == version, 'RATING_VERSION')
@@ -107,10 +113,40 @@ def rate(db, p):
     return {'rating_version': version + 1, 'frame': frame}
 
 
+def damage(db, p):
+    ship = db.get('ship')
+    require(ship['joint'], 'JOINT_WATER_ONLY')
+    require(db.has('gate') and db.get('gate')['position'] == gate.SEATED, 'GATE_NOT_SEATED')
+    require(open_damage(db) is None, 'DAMAGE_OPEN')
+    db.stopped()
+    require(not db.has('active') or db.job()['status'] == 'completed', 'JOB_ACTIVE')
+    name = identifier(p['block'])
+    block_rating = db.get('rating', name)
+    version = db.get('rating_version')['version']
+    require(integer(p['rating_version']) == version, 'RATING_VERSION')
+    frame = db.get('frame')
+    require(frame['qualified'] and frame['regime'] == 'landed', 'NOT_LANDED', frame)
+    reaction = frame['reactions'][name]
+    load = q(reaction['load'])
+    require(load > 0, 'BLOCK_NOT_BEARING')
+    limit = q(p['rating'], 0)
+    require(limit < q(block_rating['limit']), 'DAMAGE_NOT_REDUCED')
+    record = dict(block=name, rating_version=version + 1, previous_limit=block_rating['limit'],
+                  limit=limit, load=load, status='open',
+                  history=[{'rating_version': version + 1, 'limit': limit, 'load': load}])
+    db.put('damage', '', record)
+    db.put('rating', name, {'limit': limit, 'version': version + 1})
+    db.put('rating_version', '', {'version': version + 1})
+    frame = solve(db)
+    save(db, frame)
+    return {'damage': record, 'frame': frame}
+
+
 def certify(db):
     frame = db.get('frame')
-    passed = frame['qualified'] and frame['regime'] == 'landed'
-    return {'eligible': passed, 'reason': 'OK' if passed else 'NOT_LANDED', 'frame': frame}
+    passed = bool(frame['qualified']) and frame['regime'] == 'landed'
+    reason = 'OK' if passed else frame['reason'] if not frame['qualified'] else 'NOT_LANDED'
+    return {'eligible': passed, 'reason': reason, 'frame': frame}
 
 
 def release(db):
