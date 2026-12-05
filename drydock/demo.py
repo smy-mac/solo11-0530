@@ -148,5 +148,52 @@ def demo(db):
     gate_only.send('float', 'gate move', target='float_locked')
     gate_only.send('unsafe', 'gate ballast', 'GATE_TILT', left='2', right='0')
     routes.append(gate_only)
+    routes.extend(plate_routes(db))
     return {route.scene: {'receipts': route.receipts, 'observations': route.observations,
                           'audit': route.audit()} for route in routes}
+
+
+def plate_routes(db):
+    """同一班前水情（A=25,B=15,外水 7/2,K=5）下，一块板的两个槽位布置。"""
+    basin = chambers('25', '15', K='5')
+    routes = []
+
+    gate_route = Route(db, 'plate_gate')
+    gate_route.setup(basin, door())
+    gate_route.send('slots', 'plate configure', gate_head='3', link_head='2')
+    gate_route.query('precheck', 'plate plan')
+    gate_route.send('install', 'plate install', slot='gate')
+    gate_route.send('install_other', 'plate install', 'PLATE_INSTALLED', slot='link')
+    gate_route.send('fault', 'gate fault', generation=0)
+    gate_route.send('remove_while_unknown', 'plate remove', 'GATE_UNKNOWN')
+    gate_route.send('arm_j1', 'basin arm', job_id='j1', steps=1, direction='drain', pumps=['B'])
+    gate_route.send('tick_j1', 'basin tick', job_id='j1', step=1)
+    gate_route.send('arm_j2', 'basin arm', job_id='j2', steps=1, direction='drain', pumps=['B'])
+    gate_route.send('tick_j2', 'basin tick', job_id='j2', step=1)
+    gate_route.send('link_locked', 'basin link', 'PLATE_LOCKED', K='9')
+    gate_route.send('move_locked', 'gate move', 'PLATE_LOCKED', target='float_locked')
+    gate_route.send('remove_still_unknown', 'plate remove', 'GATE_UNKNOWN')
+    routes.append(gate_route)
+
+    link_route = Route(db, 'plate_link')
+    link_route.setup(basin, door())
+    link_route.send('slots', 'plate configure', gate_head='3', link_head='2')
+    link_route.query('precheck', 'plate plan')
+    link_route.send('install', 'plate install', slot='link')
+    link_route.send('fault', 'gate fault', generation=0)
+    link_route.send('remove_while_unknown', 'plate remove', 'GATE_UNKNOWN')
+    link_route.send('arm_j1', 'basin arm', job_id='j1', steps=1, direction='drain', pumps=['B'])
+    link_route.send('tick_j1', 'basin tick', job_id='j1', step=1)
+    link_route.send('arm_j2', 'basin arm', job_id='j2', steps=1, direction='drain', pumps=['B'])
+    link_route.send('tick_j2_blocked', 'basin tick', 'PLATE_HEAD', job_id='j2', step=1)
+    link_route.send('resume_with_plate', 'basin resume', 'PLATE_HEAD')
+    link_route.send('restore_old_gen', 'gate restore', 'GATE_GENERATION',
+                    generation=0, seated=True, evidence_id='plate-link-old')
+    link_route.send('restore', 'gate restore', generation=1, seated=True,
+                    evidence_id='plate-link-evidence')
+    link_route.send('remove', 'plate remove')
+    link_route.send('resume', 'basin resume')
+    link_route.send('tick_j2_redo', 'basin tick', job_id='j2', step=1)
+    link_route.query('plate_after_remove', 'plate assess')
+    routes.append(link_route)
+    return routes

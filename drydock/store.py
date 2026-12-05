@@ -6,13 +6,29 @@ from . import basin, gate, hull
 from .model import Reject, identifier, integer, pack, q, require
 
 COMPONENTS = ('gate', 'ballast', 'gate_evidence', 'inspection', 'chamber', 'outside', 'pump',
-              'link', 'active', 'job', 'ship', 'block', 'rating', 'rating_version', 'sample', 'frame')
+              'link', 'active', 'job', 'ship', 'block', 'rating', 'rating_version', 'sample', 'frame',
+              'plate')
 WRITES = {f'{module.__name__.split(".")[-1]} {name}': getattr(module, name)
           for module, names in ((gate, 'configure ballast move fault restore'),
-                                (basin, 'configure arm link tick pause resume'),
+                                (basin, 'configure arm link tick pause resume '
+                                       'plate_configure plate_install plate_remove'),
                                 (hull, 'register sample rate')) for name in names.split()}
+# 止水板台账入口：独立 plate 子系统命名，同时保留 basin 前缀的同义动作，
+# 便于训练脚本与既有 basin 写入口一致地调用。
+WRITES.update({
+    'plate configure': basin.plate_configure,
+    'plate install': basin.plate_install,
+    'plate report': basin.plate_install,
+    'plate remove': basin.plate_remove,
+    'basin install_plate': basin.plate_install,
+    'basin remove_plate': basin.plate_remove,
+})
 READS = {'gate assess': gate.assess, 'basin status': basin.status, 'hull solve': hull.solve,
-         'hull certify': hull.certify, 'hull release': hull.release}
+         'hull certify': hull.certify, 'hull release': hull.release,
+         'plate plan': basin.plate_plan, 'plate assess': basin.plate_assess,
+         'plate precheck': basin.plate_plan,
+         'basin plate_plan': basin.plate_plan, 'basin plate_assess': basin.plate_assess,
+         'basin plate_preview': basin.plate_plan}
 PHYSICAL = set(('mass area sill depth clearance tilt open_head seal_head margin capacity volume '
                 'outside K weight buoyancy eccentricity top offset x stiffness rating left right A B').split())
 
@@ -96,6 +112,10 @@ class Scene:
     def put(self, kind, key, data):
         self.db.execute(f'INSERT INTO entity_{kind} VALUES (?,?,?) ON CONFLICT(scene,id) '
                         'DO UPDATE SET data=excluded.data', (self.scene, key, pack(data)))
+        self.touched.add(f'{kind}/{key}' if key else kind)
+
+    def delete(self, kind, key):
+        self.db.execute(f'DELETE FROM entity_{kind} WHERE scene=? AND id=?', (self.scene, key))
         self.touched.add(f'{kind}/{key}' if key else kind)
 
     def job(self):
@@ -203,7 +223,7 @@ def report(state, receipts):
     return dict(state=entities, steps=steps, water=water, rejected=rejected, most_recent_blocker=blocker)
 
 
-def read(db, scene, action='audit', seq=None):
+def read(db, scene, action='audit', seq=None, payload=None):
     identifier(scene)
     if seq is not None:
         integer(seq)
@@ -234,11 +254,16 @@ def read(db, scene, action='audit', seq=None):
                         verified &= report(live, receipts) == result and live.version == version
                     result['replay_verified'] = verified
                 else:
-                    result = READS[action](state)
+                    result = invoke_read(action, state, payload)
         else:
             version = scene_version(db, scene)
             require(version is not None, 'MISSING_SCENE')
-            result = READS[action](Scene(db, scene, version))
+            result = invoke_read(action, Scene(db, scene, version), payload)
         return json.loads(pack(dict(status='ok', reason='OK', scene=scene, version=version, seq=cutoff, result=result)))
     finally:
         db.rollback()
+
+
+def invoke_read(action, state, payload):
+    function = READS[action]
+    return function(state, payload) if payload is not None else function(state)

@@ -73,8 +73,10 @@ def ballast(db, p):
 
 def move(db, p):
     from .hull import release
+    from .basin import installed_plate
 
     db.stopped()
+    require(installed_plate(db) is None, 'PLATE_LOCKED', {'action': 'gate move'})
     g = db.get('gate')
     target = p['target']
     require((g['position'], target) in {(SEATED, LOCKED), (LOCKED, OPEN), (OPEN, LOCKED), (LOCKED, SEATED)},

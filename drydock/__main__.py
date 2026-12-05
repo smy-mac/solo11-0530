@@ -19,13 +19,14 @@ def parser():
     def query(command):
         command.add_argument('--scene', required=True)
         command.add_argument('--seq', type=int)
+        command.add_argument('--request', type=Path)
 
     for name in ('init', 'demo', 'audit'):
         command = commands.add_parser(name)
         database(command)
         if name == 'audit':
             query(command)
-    for subsystem in ('gate', 'basin', 'hull'):
+    for subsystem in ('gate', 'basin', 'hull', 'plate'):
         group = commands.add_parser(subsystem)
         database(group)
         operations = group.add_subparsers(dest='operation', required=True)
@@ -63,7 +64,9 @@ def main():
                     require(request['action'] == action, 'ACTION_MISMATCH')
                     result = write(db, request)
                 else:
-                    result = read(db, args.scene, action, args.seq)
+                    payload = (json.loads(args.request.read_text(encoding='utf-8'))
+                               if getattr(args, 'request', None) is not None else None)
+                    result = read(db, args.scene, action, args.seq, payload=payload)
     except (Reject, KeyError, TypeError, OSError, json.JSONDecodeError, sqlite3.Error) as error:
         retry = isinstance(error, sqlite3.Error) and busy(error)
         result = {'status': 'retry' if retry else 'rejected',
