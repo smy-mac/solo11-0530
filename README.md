@@ -53,6 +53,9 @@ python3 -B -m drydock basin tick --db "$work/dock.sqlite" --request "$work/reque
 | `gate move` | `target`。当目标为 `seated` 时同时提交 `left,right` 两侧目标体积。 |
 | `gate fault` | `generation` 当前整数代次，可附 `reason`。 |
 | `gate restore` | `generation,seated,evidence_id`。`seated` 为独立就位确认布尔值，证据 ID 在场景内唯一。 |
+| `gate order` | 开立倒水单：`order_id`、`left,right` 目标量、`amount` 每笔固定倒水量（正数分数字符串）、`max_steps` 操作笔数上限（1–8）、`outside_quota` 外水端收付总额度（收、付毛额共用、不相抵）、`routes` 有向管路列表，每条形如 `{side:'left'/'right', node:'A'/'outside', direction:'in'/'out'}`（`in` 为节点→压载仓，`out` 为压载仓→节点；也接受 `{side:[node,...]}` 紧凑写法，方向按目标差推断）。可选 `policy` 为 `minimize_outside`（默认，少动用外水）或 `preserve_A_stock`（先保住 A 仓现有库存）。受理要求停泵、门 seated 且密封，并核定存在可结单走法；返回默认推荐顺序、另一取舍方案与全部可行走法，**不动水**。 |
+| `gate pour` | 分笔实报：`order_id`（可省略以取本场景唯一未结单）、`side`、`node`、`direction`（可省略，按朝目标方向推断），可选 `leg_id`。每笔只走一条已申报管路、固定 `amount`、只朝该侧目标前进；过账前模拟本笔及剩余全程，库存/空容/就位密封与额度、笔数全部合格且过账后仍存在合法结单走法才落账；末笔达成左右目标时工单自动 `completed`。重复命令 ID 返回原回执。 |
+| `gate orders`（只读） | 返回场景内全部倒水单（含推荐方案、逐笔实绩与剩余续作）；`basin status` 也附带 `transfer_orders`，`audit` 的 `state.transfer_order` 为完整账册。 |
 | `hull register` | `weight,buoyancy,eccentricity,clearance,blocks`，`buoyancy` 与各墩 `stiffness` 单位 kN/m。每墩 `id,top,offset,x,stiffness,rating`，`x` 是有符号纵向位置，`offset` 是船底相对参考面偏移。 |
 | `hull sample` | 独立标定使用 `A,B` 水位，联合场景由坞室提供。 |
 | `hull rate` | `rating_version` 整数和 `ratings`（从墩 ID 到额定 kN 的对象）。 |
@@ -70,10 +73,22 @@ python3 -B -m drydock basin tick --db "$work/dock.sqlite" --request "$work/reque
 | `PUMPS_RUNNING`、`GATE_UNKNOWN`、`GATE_TRANSITION`、`GATE_NOT_SEATED` | 泵运行中、门态未知、门位跳步、排灌时门未确认就位 |
 | `IMMERSION`、`GATE_TILT`、`OPEN_HEAD`、`FLOAT_CLEARANCE`、`SEAL_LIMIT` | 浸深、倾差、开门水头、起浮净空、就位裕度或密封水头不合格 |
 | `GATE_FAULT`、`GATE_GENERATION`、`RESTORE_EVIDENCE`、`EVIDENCE_REUSED` | 故障保水、门证代次错误、证据不足、证据身份已使用 |
+| `ORDER_ACTIVE`、`DUPLICATE_ORDER`、`ORDER_NOT_OPEN`、`ORDER_CLOSED` | 场景已有未结倒水单、工单 ID 重复、无未结单、工单已结 |
+| `ORDER_TARGET_REQUIRED`、`ORDER_ROUTE_INVALID`、`ORDER_POLICY_INVALID`、`ORDER_AMOUNT_MISMATCH` | 目标缺失、有向管路申报非法、推荐策略未知、实报笔量与单定固定量不符 |
+| `ORDER_STEP_DIVISIBILITY`、`ORDER_STEP_LIMIT`、`ORDER_TARGET_STEP` | 目标差额不是单笔量整数倍、笔数超过 8 或单定额度、该笔会越过目标 |
+| `OUTSIDE_QUOTA_EXCEEDED`、`ORDER_UNREACHABLE` | 外水端毛额额度不足（收付共额）、过账/水拍后已无合法结单走法（水拍据此保水暂停） |
 | `STEP_SEQUENCE`、`STEP_COMMITTED`、`NO_PROGRESS`、`JOB_NOT_RUNNABLE`、`LINK_JOB_STATE` | 拍序错误、拍已提交、非末拍无进展、作业不可执行、当前状态禁止改连通 |
 | `STOCK_LIMIT`、`WAREHOUSE_FULL`、`ZERO_CURVE`、`MANUAL_PAUSE` | 泵量受库存或空容约束、曲线流量为零、人工保水 |
 | `BLOCK_OVERLOAD`、`ECCENTRICITY`、`RATING_VERSION`、`HULL_NOT_CLEAR`、`NOT_LANDED`、`JOINT_WATER_ONLY` | 超额定、偏心超限、额定版本错误、离墩不足、未达全落墩、联合场景拒绝手工水位 |
 | `INVALID_*`、`MISSING_*`、`DUPLICATE_*`、`NUMBER_RANGE` | 输入格式、缺失实体、身份重复或数值范围校验失败 |
+
+### 倒水单（定向压载转注）
+
+软管只能把左/右压载仓分别接到 A 仓或外水，左右仓之间不连通。`gate order` 受理时停泵且门 seated、密封；开单只核定走法并给出带取舍的默认推荐（默认 `minimize_outside`：在可结单走法中外水端毛用量最小，平局再尽量抬高 A 仓最低库存；`preserve_A_stock` 反过来优先保住 A 仓开单时现有库存），推荐顺序与 `alternative`、`plans` 一起随单返回，值班员可从首笔方向直接看出取舍。`gate pour` 每笔只走一条已申报有向管、固定单笔量、只让该侧朝目标前进；A 仓与压载仓按实量同步增减，外水位始终取 `basin configure` 的定值且不建库存账。每笔结束都重核库存、空容与就位密封（演示门参数下先卸右仓会使就位裕度 1 t→0 t，故右仓不能先动），并要求过账后仍存在一条合法走法可结单，否则整笔回滚、不动库存。已记实绩只追加，不能撤回重排；末笔达成左右目标时工单自动结单。工单未结期间 `gate ballast` 与 `gate move` 一律以 `ORDER_ACTIVE` 拒绝，`gate fault`/`gate restore` 照常；门位 `unknown` 时 `gate pour` 以 `GATE_UNKNOWN` 拒绝。
+
+工单开着时，`basin tick`/`basin resume` 的 `preview` 在泵量与连通量算完、常规物理检查（含门封）合格后，用候选 A 仓库存连同已办笔数与外水已用额度重做一次全程可达性搜索：存在任意合法续程就放行（不依赖开单时推荐的余程）；一条也没有时与其他候选拍一样保水暂停，原因 `ORDER_UNREACHABLE`，不写 `water_steps`、不推进 `done/remaining`，候选库存挂在作业 `candidate` 上。
+
+审计水量平衡仍把压载仓视为账外：`water.exchange` 在泵/连通交换之外，把 A 仓与压载仓的互转按方向计入坞室交换（A→压载为负、压载→A 为正，见 `water.order_exchange`）；外水与压载仓直连不触碰 A/B，只累计在工单 `outside_used` 与 `water.order_outside`。各账终态 `water.difference` 均为 0，`audit` 的命令回放核对逐笔回执与实报顺序。`demo` 增加 `transfer_order`（A 借水→A 仓进水一拍→还 A，全程零外水）与 `transfer_hold`（外水先取、进水拍因无路可续保水、随后右仓卸 A 结单）两条场景；`tests/test_transfer_order.py` 覆盖题述三份账、拒绝不动库存、同笔重复回执、故障/恢复守卫与续作预演。
 
 ### 演练预期
 

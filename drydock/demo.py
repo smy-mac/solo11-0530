@@ -61,6 +61,55 @@ class Route:
         return read(self.db, self.scene)['result']
 
 
+def transfer_config():
+    """Demo dock for the directed ballast-transfer ticket (prompt's numbers)."""
+    return {'outside': '7/2', 'K': '0',
+            'chambers': {'A': {'area': '10', 'capacity': '35', 'volume': '34'},
+                         'B': {'area': '10', 'capacity': '40', 'volume': '35'}},
+            'pumps': [{'id': 'fillA', 'chamber': 'A', 'curve': [['0', '1'], ['1', '0']]}]}
+
+
+TRANSFER_ROUTES = [
+    {'side': 'left', 'node': 'A', 'direction': 'in'},
+    {'side': 'left', 'node': 'outside', 'direction': 'in'},
+    {'side': 'right', 'node': 'A', 'direction': 'out'},
+    {'side': 'right', 'node': 'outside', 'direction': 'out'},
+]
+
+
+def transfer_drill(db):
+    """Default recommended sign-off: borrow 1 m3 from A to left, refill A by the
+    inlet pump one beat (33 -> 34), then return right's 1 m3 to A. No outside quota."""
+    route = Route(db, 'transfer_order')
+    route.setup(transfer_config(), door())
+    route.send('order', 'gate order', order_id='transfer-order', left='3', right='1',
+               amount='1', max_steps=2, outside_quota='1', routes=TRANSFER_ROUTES)
+    route.send('borrow', 'gate pour', order_id='transfer-order',
+               side='left', node='A', direction='in')
+    route.arm(1, direction='fill', pumps=('fillA',))
+    route.tick(1)
+    route.send('repay', 'gate pour', order_id='transfer-order',
+               side='right', node='A', direction='out')
+    return route
+
+
+def transfer_hold(db):
+    """Outside-first sign-off with quota 1: the A refill beat becomes unreachable
+    (A would be full and the right tank has neither A space nor outside quota),
+    so the beat is preserved; the right leg then still unloads into A to settle."""
+    route = Route(db, 'transfer_hold')
+    route.setup(transfer_config(), door())
+    route.send('order', 'gate order', order_id='transfer-hold', left='3', right='1',
+               amount='1', max_steps=2, outside_quota='1', routes=TRANSFER_ROUTES)
+    route.send('take_out', 'gate pour', order_id='transfer-hold',
+               side='left', node='outside', direction='in')
+    route.arm(1, direction='fill', pumps=('fillA',))
+    route.tick(1, 'ORDER_UNREACHABLE', 'blocked')
+    route.send('repay_a', 'gate pour', order_id='transfer-hold',
+                side='right', node='A', direction='out')
+    return route
+
+
 def landing(db):
     route = Route(db, 'landing')
     route.setup(chambers(), door(), ship('3/2', rating='40'))
@@ -119,7 +168,8 @@ def fault(db, control=False):
 
 def demo(db):
     init(db)
-    routes = [landing(db), rising(db), fault(db), fault(db, True)]
+    routes = [landing(db), rising(db), fault(db), fault(db, True),
+              transfer_drill(db), transfer_hold(db)]
     low = Route(db, 'ordinary_landing')
     low.setup(chambers(), door(), ship())
     low.arm(3)

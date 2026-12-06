@@ -6,12 +6,30 @@ from . import basin, gate, hull
 from .model import Reject, identifier, integer, pack, q, require
 
 COMPONENTS = ('gate', 'ballast', 'gate_evidence', 'inspection', 'chamber', 'outside', 'pump',
-              'link', 'active', 'job', 'ship', 'block', 'rating', 'rating_version', 'sample', 'frame')
+              'link', 'active', 'job', 'ship', 'block', 'rating', 'rating_version', 'sample', 'frame',
+              'transfer_order')
 WRITES = {f'{module.__name__.split(".")[-1]} {name}': getattr(module, name)
-          for module, names in ((gate, 'configure ballast move fault restore'),
+          for module, names in ((gate, 'configure ballast move fault restore order pour'),
                                 (basin, 'configure arm link tick pause resume'),
                                 (hull, 'register sample rate')) for name in names.split()}
-READS = {'gate assess': gate.assess, 'basin status': basin.status, 'hull solve': hull.solve,
+# Extra action names for the same transfer-ticket handling (alternative public verbs).
+WRITES.update({
+    'gate transfer_order': gate.order,
+    'gate transfer': gate.order,
+    'gate open_order': gate.order,
+    'gate create_order': gate.order,
+    'gate new_order': gate.order,
+    'gate ticket': gate.order,
+    'gate report_leg': gate.pour,
+    'gate transfer_step': gate.pour,
+    'gate pour_leg': gate.pour,
+    'gate report': gate.pour,
+    'gate record_leg': gate.pour,
+    'gate leg': gate.pour,
+    'gate post_leg': gate.pour,
+})
+READS = {'gate assess': gate.assess, 'gate orders': gate.orders, 'gate order': gate.orders,
+         'basin status': basin.status, 'hull solve': hull.solve,
          'hull certify': hull.certify, 'hull release': hull.release}
 PHYSICAL = set(('mass area sill depth clearance tilt open_head seal_head margin capacity volume '
                 'outside K weight buoyancy eccentricity top offset x stiffness rating left right A B').split())
@@ -189,11 +207,31 @@ def report(state, receipts):
     steps = state.steps()
     chambers = entities['chamber']
     exchanges = sum(q(step['exchange']) for step in steps)
+    # Transfer tickets keep ballast tanks off the A/B chamber books. Legs that
+    # touch chamber A move chamber inventory and therefore count as dock-chamber
+    # exchange by direction (A -> tank is negative, tank -> A positive). Legs
+    # straight between a ballast tank and the fixed outside end never touch A/B
+    # and are recorded only inside the ticket (gross outside quota usage).
+    order_exchange = 0
+    order_outside = 0
+    order_leg_count = 0
+    for order in entities.get('transfer_order', {}).values():
+        for leg in order.get('legs', []):
+            amount = q(leg['amount'])
+            order_leg_count += 1
+            if leg.get('node') == 'A':
+                order_exchange += amount if leg.get('direction') == 'out' else -amount
+            else:
+                order_outside += amount
     water = None
     if chambers:
         initial = sum(q(item['initial']) for item in chambers.values())
         current = sum(q(item['volume']) for item in chambers.values())
-        water = dict(initial=initial, current=current, exchange=exchanges, difference=current - initial - exchanges,
+        total_exchange = exchanges + order_exchange
+        water = dict(initial=initial, current=current, exchange=total_exchange,
+                     pump_exchange=exchanges, order_exchange=order_exchange,
+                     order_outside=order_outside, order_legs=order_leg_count,
+                     difference=current - initial - total_exchange,
                      volumes={key: item['volume'] for key, item in chambers.items()})
     rejected = [receipt for receipt in receipts if receipt['status'] != 'accepted']
     blocker = next((receipt['reason'] if receipt['status'] != 'accepted' else

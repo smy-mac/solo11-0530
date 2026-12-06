@@ -36,7 +36,8 @@ def levels(db, volumes=None):
 
 def status(db):
     return {'chambers': db.all('chamber'), 'levels': levels(db), 'link': db.get('link'),
-            'job': db.job() if db.has('active') else None, 'pumps': db.all('pump')}
+            'job': db.job() if db.has('active') else None, 'pumps': db.all('pump'),
+            'transfer_orders': db.all(gate.ORDER_KIND)}
 
 
 def link(db, p):
@@ -139,6 +140,12 @@ def preview(db, job):
     if db.has('ship'):
         evidence['frame'] = hull.solve(db, water)
         require(evidence['frame']['qualified'], evidence['frame']['reason'], evidence)
+    # An open transfer ticket adds a dynamic reachability gate over the candidate
+    # inventory (after pump and link): the ballast targets must still be completable
+    # by some legal sequence, otherwise this beat is held as water-preserving.
+    reach = gate.order_reachability(db, volumes)
+    if reach is not None:
+        evidence['transfer_order'] = reach
     require(exchange or transfer['amount'] or job['remaining'] == 1, 'NO_PROGRESS', evidence)
     return evidence
 
