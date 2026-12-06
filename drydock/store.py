@@ -6,13 +6,30 @@ from . import basin, gate, hull
 from .model import Reject, identifier, integer, pack, q, require
 
 COMPONENTS = ('gate', 'ballast', 'gate_evidence', 'inspection', 'chamber', 'outside', 'pump',
-              'link', 'active', 'job', 'ship', 'block', 'rating', 'rating_version', 'sample', 'frame')
+              'link', 'active', 'job', 'ship', 'block', 'rating', 'rating_version', 'sample', 'frame',
+              'trial')
 WRITES = {f'{module.__name__.split(".")[-1]} {name}': getattr(module, name)
           for module, names in ((gate, 'configure ballast move fault restore'),
-                                (basin, 'configure arm link tick pause resume'),
+                                (basin, 'configure arm link tick pause resume '
+                                       'trial_open trial_report trial_advise'),
                                 (hull, 'register sample rate')) for name in names.split()}
+# Public entry aliases for the pump-trial workflow.
+WRITES['basin trial'] = basin.trial_entry
+WRITES['basin trial_open'] = basin.trial_open
+WRITES['basin open_trial'] = basin.trial_open
+WRITES['basin trial_create'] = basin.trial_open
+WRITES['basin trial_report'] = basin.trial_report
+WRITES['basin trial_tick'] = basin.trial_report
+WRITES['basin trial_step'] = basin.trial_report
+WRITES['basin trial_beat'] = basin.trial_report
+WRITES['basin trial_reading'] = basin.trial_report
+WRITES['basin trial_observe'] = basin.trial_report
+WRITES['basin trial_submit'] = basin.trial_report
+WRITES['basin report'] = basin.trial_report
 READS = {'gate assess': gate.assess, 'basin status': basin.status, 'hull solve': hull.solve,
-         'hull certify': hull.certify, 'hull release': hull.release}
+         'hull certify': hull.certify, 'hull release': hull.release,
+         'basin trial_status': basin.trial_status, 'basin trial_plan': basin.trial_status,
+         'basin trials': basin.trial_status, 'basin trial_list': basin.trial_status}
 PHYSICAL = set(('mass area sill depth clearance tilt open_head seal_head margin capacity volume '
                 'outside K weight buoyancy eccentricity top offset x stiffness rating left right A B').split())
 

@@ -48,6 +48,10 @@ python3 -B -m drydock basin tick --db "$work/dock.sqlite" --request "$work/reque
 | `basin arm` | `job_id,direction,pumps,steps`，方向 `fill` 或 `drain`，`pumps` 为 ID 数组，可为空。 |
 | `basin tick` | `job_id,step`，从 1 起。 |
 | `basin pause`、`basin resume` | `{}`。 |
+| `basin trial`（别名 `basin trial_open`、`basin open_trial`） | 为一台既有泵开换泵试验单：`trial_id,pump`，`candidates` 为 2–4 条候选曲线（每条 `{id,curve}` 或裸曲线，格式同 `pumps.curve`），`steps` 为不超过 6 的拍额，`directions` 为每拍允许方向（每拍 `'fill'`/`'drain'` 或其数组；也可给一个方向集合对所有拍生效），`min_volume,max_volume` 为该仓拍末水量上下限。开单不动水；回执带 `advice`（可解释建议、自适应认定树与全部固定方向串穷举）。 |
+| `basin trial_report`（别名 `basin trial_tick`、`trial_step`、`trial_reading`、`trial_submit`） | 提交一拍合成实报：`trial_id,step,direction` 加读数。读数用 `volume`（该仓拍末水量，方），也接受 `reading` 标量/嵌套、`exchange`（有符号外水交换）或 `actual/amount`（泵送实量幅值）。按候选曲线逐一沿用普通水拍物理口径模拟并精确匹配；无候选相容则拒绝且台账原样。 |
+| `basin trial_advise` | `{trial_id?}`，纯规划回执：当前候选下每方向的逐曲线预测、推荐首拍、备选路线与固定串穷举。 |
+| `basin trial_status`（只读，别名 `basin trial_plan`） | 返回全部试验单、当前未完成单及其 `plan`。 |
 | `gate configure` | `mass,area,sill,depth,clearance,tilt,open_head,seal_head,margin`，左右 `left,right` 各含 `capacity,volume`。`margin` 为就位裕度下限 t，其余门限为 m。 |
 | `gate ballast` | `left,right` 两侧目标体积。 |
 | `gate move` | `target`。当目标为 `seated` 时同时提交 `left,right` 两侧目标体积。 |
@@ -74,6 +78,17 @@ python3 -B -m drydock basin tick --db "$work/dock.sqlite" --request "$work/reque
 | `STOCK_LIMIT`、`WAREHOUSE_FULL`、`ZERO_CURVE`、`MANUAL_PAUSE` | 泵量受库存或空容约束、曲线流量为零、人工保水 |
 | `BLOCK_OVERLOAD`、`ECCENTRICITY`、`RATING_VERSION`、`HULL_NOT_CLEAR`、`NOT_LANDED`、`JOINT_WATER_ONLY` | 超额定、偏心超限、额定版本错误、离墩不足、未达全落墩、联合场景拒绝手工水位 |
 | `INVALID_*`、`MISSING_*`、`DUPLICATE_*`、`NUMBER_RANGE` | 输入格式、缺失实体、身份重复或数值范围校验失败 |
+| `TRIAL_CANDIDATES`、`TRIAL_STEPS`、`TRIAL_DIRECTION`、`TRIAL_DIRECTION_COUNT`、`TRIAL_LIMITS`、`TRIAL_QUOTA` | 候选数量/曲线格式、拍额（1–6）、逐拍方向或水量上下限不合试验单约束 |
+| `TRIAL_ACTIVE`、`TRIAL_CLOSED`、`MISSING_TRIAL`、`DUPLICATE_CANDIDATE` | 试验进行中禁止另开排灌或改连通、试验已交接、试验单不存在、候选 ID 重复 |
+| `TRIAL_READING_NO_MATCH`、`TRIAL_PLAN_UNRESOLVABLE` | 实报与所有未排除曲线的模拟实量都不相容（整拍拒绝、台账不变）；所排一拍对全部候选不安全或某读数分支在剩余额度内无法认准 |
+
+### 换泵试单
+
+班组更换某仓泵后，可对**一台既有泵**开试验单，给出 2–4 条符合泵曲线格式的候选出厂曲线、最多 6 拍额度、每拍允许方向和该仓拍末水量上下限。开单只登记订单与候选，不动水；此后该泵不能按旧曲线投入普通 `basin arm`，试验未完成时也不能另开排灌（`TRIAL_ACTIVE`）或用 `basin link` 改 `K`。没有试验单的场景仍走原 `configure/arm/tick` 入口。
+
+每拍由现场合成读数驱动 `basin trial_report`：服务端对每条仍存活的候选，用与普通水拍完全相同的口径模拟——步初扬程（进水取仓水位减外水位、排水取外水位减仓水位并钳零）、线性插值流量、库存/空容截断、两仓连通四项取小、联合船体取两仓较低水位求解并保存船体帧。读数按分数精确匹配；请求量不同但被截成同一实量的候选全部保留。实报不匹配任何候选时整拍拒绝（命令仍留审计），已入账水量、船体帧、候选与剩余额度均不变，班组用新命令 ID 重报正确读数；额度只随实际入账的拍数减少。
+
+班组只能排对所有存活候选都安全（拍末在上下限内、门/船体合格）且每种可能读数都能在剩余额度内认准的拍；`basin trial` 回执的 `advice` 与 `basin trial_status` 给出可解释推荐（逐候选扬程/请求/实量/拍末、自适应认定树、全部固定方向串穷举），同时列出仍能办完的备选路线，实际方向仍由每拍 `trial_report` 的 `direction` 决定。唯一曲线产生时试验完成并把该曲线写入泵实体完成交接：下一次普通排灌即按新曲线计算。试拍账同样写入 `water_steps`（`job` 为试验单 ID，证据含 `matches/reported`），`audit` 与带 `--seq` 的重放按提交顺序重建状态，换泵前的旧拍仍按当时泵曲线解释。验收脚本见 `tests/test_trial.py`：三拍四曲线的 34/35 自适应两支（含一次不相容实报回滚与 `154/5`、`158/5`、`37`、`38` 终量），以及有船场景进水一拍（A=36，`hull release` 放行）与连续外排三拍（20→10→4，离墩查询被扣）两条路线，认定快泵后普通作业下一拍实量均为 `12/5`。
 
 ### 演练预期
 
